@@ -1,4 +1,4 @@
-/* X_ITE v16.9.0 */
+/* X_ITE v16.9.1 */
 const __X_ITE_X3D__ = window [Symbol .for ("X_ITE.X3D")];
 /******/ (() => { // webpackBootstrap
 /******/ 	"use strict";
@@ -13648,7 +13648,12 @@ class OnSelect extends BehaveEngineNode {
       };
       this.addEventToWorkQueue(this.flows.out);
     };
-    this.graphEngine.selectableNodesIndices.set(Number(this._nodeIndex), callback);
+    const callbacks = this.graphEngine.selectableNodesIndices.get(Number(this._nodeIndex));
+    if (callbacks === undefined) {
+      this.graphEngine.selectableNodesIndices.set(Number(this._nodeIndex), [callback]);
+    } else {
+      callbacks.push(callback);
+    }
   }
 }
 
@@ -16820,14 +16825,24 @@ class BasicBehaveEngine {
   select(selectedNodeIndex, controllerIndex, selectionPoint, selectionRayOrigin) {
     const onSelectEventIndex = this.events.findIndex(event => event.id === "onSelect");
     const eventRef = `/extensions/KHR_interactivity/events/${onSelectEventIndex}`;
+
+    // Multiple interactivity nodes with the same configuration are activated
+    // sequentially in JSON order, and the event continues to bubble up the
+    // tree after each activation (KHR_node_selectability). stopImmediate
+    // cancels the remaining handlers for the current node, and stopPropagation
+    // cancels the transitive activation of ancestor handlers.
     for (let nodeIndex = selectedNodeIndex;;) {
+      const callbacks = this.selectableNodesIndices.get(nodeIndex);
+      if (callbacks !== undefined) {
+        for (const callback of callbacks) {
+          if (this.propagationCancelled.has(eventRef)) {
+            return;
+          }
+          callback(`/nodes/${selectedNodeIndex}`, controllerIndex, selectionPoint, selectionRayOrigin, eventRef);
+        }
+      }
       this.flushPendingPropagationCancellations();
       if (this.propagationCancelled.has(eventRef)) {
-        break;
-      }
-      const callback = this.selectableNodesIndices.get(nodeIndex);
-      if (callback !== undefined) {
-        callback(`/nodes/${selectedNodeIndex}`, controllerIndex, selectionPoint, selectionRayOrigin, eventRef);
         return;
       }
       const parent = this.getParentNodeIndex(nodeIndex);
@@ -18174,29 +18189,82 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
 
       // Determine number of special pointers.
 
-      const numScenes = Array .from (this .pointers .keys (),
-            key => key .match (/^\/scenes\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+      let
+         numScenes     = -1,
+         numCameras    = -1,
+         numMaterials  = -1,
+         numMeshes     = -1,
+         numPrimitives = -1,
+         numNodes      = -1,
+         numWeights    = 0,
+         numSkins      = -1,
+         numJoints     = 0;
 
-      const numCameras = Array .from (this .pointers .keys (),
-            key => key .match (/^\/cameras\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+      for (const [key, node] of this .pointers)
+      {
+         const indexMatch = key .match (/^\/(scenes|cameras|materials|meshes|nodes|skins)\/(\d+)/);
 
-      const numMaterials = Array .from (this .pointers .keys (),
-            key => key .match (/^\/materials\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+         if (indexMatch)
+         {
+            const index = +indexMatch [2];
 
-      const numMeshes = Array .from (this .pointers .keys (),
-            key => key .match (/^\/meshes\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+            switch (indexMatch [1])
+            {
+               case "scenes":
+               {
+                  numScenes = Math .max (numScenes, index);
+                  break;
+               }
+               case "cameras":
+               {
+                  numCameras = Math .max (numCameras, index);
+                  break;
+               }
+               case "materials":
+               {
+                  numMaterials = Math .max (numMaterials, index);
+                  break;
+               }
+               case "meshes":
+               {
+                  numMeshes = Math .max (numMeshes, index);
 
-      const numPrimitives = Array .from (this .pointers .keys (),
-            key => key .match (/^\/meshes\/\d+\/primitives\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+                  const primitivesMatch = key .match (/^\/meshes\/\d+\/primitives\/(\d+)/);
 
-      const numNodes = Array .from (this .pointers .keys (),
-            key => key .match (/^\/nodes\/(\d+)/) ?.[1] ?? -1)
-         .reduce ((p, c) => Math .max (p, c), -1) + 1;
+                  if (primitivesMatch)
+                     numPrimitives = Math .max (numPrimitives, +primitivesMatch [1]);
+
+                  break;
+               }
+               case "nodes":
+               {
+                  numNodes = Math .max (numNodes, index);
+
+                  if (/^\/nodes\/\d+\/weights$/ .test (key))
+                     numWeights = Math .max (numWeights, node ._value ?.length ?? 0);
+
+                  break;
+               }
+               case "skins":
+               {
+                  numSkins = Math .max (numSkins, index);
+
+                  if (/^\/skins\/\d+\/joints$/ .test (key))
+                     numJoints = Math .max (numJoints, node ._value ?.length ?? 0);
+
+                  break;
+               }
+            }
+         }
+      }
+
+      ++ numScenes;
+      ++ numCameras;
+      ++ numMaterials;
+      ++ numMeshes;
+      ++ numPrimitives;
+      ++ numNodes;
+      ++ numSkins;
 
       const nums = {
          scenes: numScenes,
@@ -18204,6 +18272,7 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
          materials: numMaterials,
          meshes: numMeshes,
          nodes: numNodes,
+         skins: numSkins,
       };
 
       for (const [name, num] of Object .entries (nums))
@@ -18674,6 +18743,28 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
       );
 
       this .engine .registerJsonPointer (
+         `/nodes/${numNodes}/skin`,
+         (pointer) =>
+         {
+            return this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  nodeIndex = +pointer .match (/^\/nodes\/(\d+)\//) [1],
+                  node      = this .transformNodes .get (nodeIndex),
+                  skinIndex = node .getMetaData ("Interactivity/skin") [0] ?? -1;
+
+               if (skinIndex >= 0)
+                  return [`/skins/${skinIndex}`];
+
+               return [undefined];
+            });
+         },
+         Function .prototype,
+         "ref",
+         true
+      );
+
+      this .engine .registerJsonPointer (
          `/nodes/${numNodes}/extensions/KHR_lights_punctual/light`,
          (pointer) =>
          {
@@ -18696,39 +18787,140 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
 
       // // Register pointers for the node weights.
 
-      // this .engine .registerJsonPointer (
-      //    `/nodes/${numNodes}/weights.length`,
-      //    (pointer) =>
-      //    {
-      //       return this .cache .getOrInsertComputed (pointer, () =>
-      //       {
-      //          const
-      //             nodeIndex = +pointer .match (/^\/nodes\/(\d+)\//) [1],
-      //             weights   = this .pointers .get (`/nodes/${nodeIndex}/weights`);
+      this .engine .registerJsonPointer (
+         `/nodes/${numNodes}/weights.length`,
+         (pointer) =>
+         {
+            return this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  nodePointer = pointer .match (/^\/nodes\/\d+\/weights/) [0],
+                  weightsNode = this .pointers .get (nodePointer);
 
-      //          return [weights ?._value .length];
-      //       });
-      //    },
-      //    Function .prototype,
-      //    "int",
-      //    true
-      // );
+               if (weightsNode)
+                  return [weightsNode ._value .length];
+            });
+         },
+         Function .prototype,
+         "int",
+         true
+      );
 
-      // this .engine .registerJsonPointer (
-      //    `/nodes/${numNodes}/weights`,
-      //    (pointer) =>
-      //    {
-      //       console .log (pointer)
-      //    },
-      //    (pointer, value) =>
-      //    {
-      //       console .log (pointer)
-      //    },
-      //    "float",
-      //    false
-      // );
+      this .engine .registerJsonPointer (
+         `/nodes/${numNodes}/weights/${numWeights}`,
+         (pointer) =>
+         {
+            const weights = this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  nodePointer = pointer .match (/^\/nodes\/\d+\/weights/) [0],
+                  weightsNode = this .pointers .get (nodePointer);
 
-      // console .log (this .engine .getPathValue ("/nodes/5/KHR_lights_punctual/light/range"));
+               return weightsNode ?._value;
+            });
+
+            if (!weights)
+               return;
+
+            const index = +pointer .match (/\d+$/) [0];
+
+            if (index >= weights .length)
+               return;
+
+            return [weights [index]];
+         },
+         (pointer, value) =>
+         {
+            const weights = this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  nodePointer = pointer .match (/^\/nodes\/\d+\/weights/) [0],
+                  weightsNode = this .pointers .get (nodePointer);
+
+               return weightsNode ?._value;
+            });
+
+            if (!weights)
+               return;
+
+            const index = +pointer .match (/\d+$/) [0];
+
+            if (index >= weights .length)
+               return;
+
+            weights [index] = value;
+         },
+         "float",
+         false
+      );
+
+      // Register pointers for the skin skeleton.
+
+      this .engine .registerJsonPointer (
+         `/skins/${numSkins}/skeleton`,
+         (pointer) =>
+         {
+            return this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  skeletonNode = this .pointers .get (pointer),
+                  nodeIndex    = skeletonNode ?._value [0];
+
+               if (nodeIndex === undefined)
+                  return [undefined];
+
+               return [`/nodes/${nodeIndex}`];
+            });
+         },
+         Function .prototype,
+         "ref",
+         true
+      );
+
+      // Register pointers for the skin joints.
+
+      this .engine .registerJsonPointer (
+         `/skins/${numSkins}/joints.length`,
+         (pointer) =>
+         {
+            return this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  skinIndex  = pointer .match (/^(\/skins\/\d+\/joints)/) [1],
+                  jointsNode = this .pointers .get (skinIndex);
+
+               if (jointsNode)
+                  return [jointsNode ._value .length];
+            });
+         },
+         Function .prototype,
+         "int",
+         true
+      );
+
+      this .engine .registerJsonPointer (
+         `/skins/${numSkins}/joints/${numJoints}`,
+         (pointer) =>
+         {
+            return this .cache .getOrInsertComputed (pointer, () =>
+            {
+               const
+                  skinIndex  = pointer .match (/^(\/skins\/(\d+)\/joints)\/(\d+)/),
+                  jointsNode = this .pointers .get (skinIndex [1]),
+                  nodeIndex  = jointsNode ?._value [skinIndex [2]];
+
+               if (nodeIndex === undefined)
+                  return [undefined];
+
+               return [`/nodes/${nodeIndex}`];
+            });
+         },
+         Function .prototype,
+         "ref",
+         true
+      );
+
+      // console .log (this .engine .getPathValue ("/skins/0/joints/0"));
 
       // Register common node pointers.
 
@@ -18742,6 +18934,7 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
 
       pointers .delete (`/nodes/${numNodes}/matrix`);
       pointers .delete (`/nodes/${numNodes}/globalMatrix`);
+      pointers .delete (`/skins/${numSkins}/skeleton`);
 
       for (const [pointer, node] of pointers)
          this .registerJsonPointer (pointer, node);
@@ -18763,6 +18956,8 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
 
       if (!type)
          return;
+
+      const writable = field .isWritable ();
 
       this .engine .registerJsonPointer (
          pointer,
@@ -18804,7 +18999,7 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
                   return [... field];
             }
          } : Function .prototype,
-         field .isWritable () ? (pointer, value) =>
+         writable ? (pointer, value) =>
          {
             const [node, field, flags] = this .cache
                .getOrInsertComputed (pointer, () => this .getFieldFromPointer (pointer));
@@ -18889,7 +19084,7 @@ Object .assign (Object .setPrototypeOf (BehaviorEngine .prototype, (external_X_I
             }
          } : Function .prototype,
          type,
-         !field .isWritable () // read-only
+         !writable // read-only
       );
    },
    getFieldFromPointer (pointer)
